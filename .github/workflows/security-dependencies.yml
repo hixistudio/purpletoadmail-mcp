@@ -1,0 +1,76 @@
+# CHECKPOINT: PRD-12 FR-12.10.1 — Automated dependency and container security checks.
+name: Security dependencies
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 5 * * *' # 06:23 Africa/Lagos; GitHub may delay scheduled runs.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-scan:
+    name: Dependency vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Scan vulnerabilities
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          version: v0.69.3
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          format: json
+          output: dependencies.json
+          exit-code: '0'
+          ignore-unfixed: false
+          timeout: 15m
+          skip-dirs: node_modules,**/node_modules,.git,.venv,venv,dist,build
+      - name: Retain security report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dependency-vulnerabilities
+          path: dependencies.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Fail on high or critical vulnerabilities
+        env:
+          REPORT: dependencies.json
+        run: |
+          jq -r '.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL") | [.Severity, .VulnerabilityID, .PkgName, .InstalledVersion, (.FixedVersion // "no fix published")] | @tsv' "$REPORT"
+          jq -e '[.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL")] | length == 0' "$REPORT"
+
+  npm-audit:
+    name: npm dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Audit locked production and development dependencies
+        run: npm audit --package-lock-only --ignore-scripts --audit-level=high --json > npm-audit.json
+      - name: Retain security report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-audit
+          path: npm-audit.json
+          if-no-files-found: warn
+          retention-days: 14
